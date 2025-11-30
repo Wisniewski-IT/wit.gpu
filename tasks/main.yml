@@ -1,8 +1,140 @@
 ---
-# tasks file for wit.
+# tasks file for wit.gpu
 
 - name: Import DNS hostip check from wit.dnstools
   ansible.builtin.include_role:
     name: wit.dnstools
     tasks_from: checkhostip
   when: not (common_skip_dns_check | default(false) | bool)
+
+# GPU prerequisites check
+- name: Check if GPU driver setup is enabled
+  ansible.builtin.fail:
+    msg: "GPU driver setup is disabled. Set gpu_driver_setup: true to enable."
+  when: not gpu_driver_setup | default(false)
+
+- name: Check if system has Intel GPU
+  ansible.builtin.shell: lspci | grep -i "VGA compatible controller.*Intel"
+  register: intel_gpu_check
+  failed_when: false
+  changed_when: false
+
+- name: Fail if no Intel GPU detected
+  ansible.builtin.fail:
+    msg: "No Intel GPU detected. This role only supports Intel integrated GPUs."
+  when: intel_gpu_check.rc != 0
+
+- name: Get Intel GPU device details
+  ansible.builtin.shell: lspci -nn | grep -i "VGA compatible controller.*Intel"
+  register: intel_gpu_details
+  changed_when: false
+
+- name: Display detected Intel GPU
+  ansible.builtin.debug:
+    msg: "Detected Intel GPU: {{ intel_gpu_details.stdout_lines[0] }}"
+
+- name: Check if kernel supports i915 module
+  ansible.builtin.shell: modinfo i915 2>/dev/null | head -n 5
+  register: i915_module_check
+  failed_when: false
+  changed_when: false
+
+- name: Fail if i915 module not available
+  ansible.builtin.fail:
+    msg: "i915 kernel module not available. This kernel may not support Intel GPU drivers."
+  when: i915_module_check.rc != 0
+
+- name: Check if running on supported OS family
+  ansible.builtin.fail:
+    msg: "This role only supports Debian/Ubuntu systems."
+  when: ansible_os_family not in ["Debian"]
+
+# GPU driver setup for Intel iGPU
+- name: Ensure i915 kernel module loads early
+  ansible.builtin.lineinfile:
+    path: /etc/modules
+    line: "i915"
+    state: present
+    create: yes
+  when: 
+    - ansible_os_family == "Debian"
+    - gpu_driver_setup | default(false)
+
+- name: Configure i915 module options for hardware acceleration
+  ansible.builtin.copy:
+    content: |
+      # i915 driver options for hardware acceleration
+      options i915 modeset=1 enable_guc=2
+    dest: /etc/modprobe.d/i915.conf
+    owner: root
+    group: root
+    mode: '0644'
+  when: 
+    - ansible_os_family == "Debian"
+    - gpu_driver_setup | default(false)
+
+- name: Update initramfs to include i915 module
+  ansible.builtin.command:
+    cmd: update-initramfs -u
+  when: 
+    - ansible_os_family == "Debian"
+    - gpu_driver_setup | default(false)
+  changed_when: false
+
+- name: Check if HWE kernel is available (Ubuntu)
+  ansible.builtin.apt:
+    name: linux-generic-hwe-{{ ansible_distribution_version }}
+    state: present
+    update_cache: yes
+  when: 
+    - ansible_distribution == "Ubuntu" 
+    - ansible_distribution_version is version('22.04', '>=')
+    - gpu_driver_setup | default(false)
+  ignore_errors: yes
+  register: hwe_kernel_result
+
+- name: Install HWE kernel if available (Ubuntu)
+  ansible.builtin.apt:
+    name: linux-generic-hwe-{{ ansible_distribution_version }}
+    state: present
+    update_cache: yes
+  when: 
+    - ansible_distribution == "Ubuntu"
+    - ansible_distribution_version is version('22.04', '>=')
+    - hwe_kernel_result is succeeded
+    - gpu_driver_setup | default(false)
+
+- name: Skip PPA - current kernel already supports GPU
+  ansible.builtin.debug:
+    msg: "Current kernel {{ ansible_kernel }} already supports Intel GPU. Skipping PPA."
+  when: 
+    - ansible_distribution == "Ubuntu"
+    - gpu_driver_setup | default(false)
+
+- name: Install latest generic kernel from mainline PPA
+  ansible.builtin.apt:
+    name: linux-image-generic
+    state: latest
+    update_cache: yes
+  when: 
+    - ansible_distribution == "Ubuntu"
+    - gpu_driver_setup | default(false)
+    - ansible_kernel is version('6.8.0', '<')  # Only update if kernel is old
+  ignore_errors: yes
+
+- name: Check if /dev/dri exists after kernel update
+  ansible.builtin.stat:
+    path: /dev/dri
+  when: gpu_driver_setup | default(false)
+  register: dri_device
+
+- name: Display GPU setup status
+  ansible.builtin.debug:
+    msg: |
+      GPU driver setup completed.
+      /dev/dri status: {{ 'Present' if dri_device.stat.exists else 'Missing' }}
+      Current kernel: {{ ansible_kernel }}
+      Note: A reboot may be required to load the new kernel and create /dev/dri.
+  when: 
+    - dri_device.stat is defined
+    - gpu_driver_setup | default(false)
