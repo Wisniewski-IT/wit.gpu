@@ -1,91 +1,69 @@
-# wit.ansible-tpl
+# wit.gpu
 
-Minimal Ansible template for building reusable roles and playbooks with Molecule testing and Galaxy-ready metadata.
-You can find roles created with this template at my GitHub page [Wisniewski IT Solutions](https://github.com/ManfredWisniewski?tab=repositories)
+GPU driver setup role for Intel integrated graphics. Ensures Intel iGPU drivers are properly configured for hardware acceleration in containers.
 
-## Features
-- **Role-first layout** under `roles/` with Galaxy metadata.
-- **Molecule** scenario `default/` for lint, converge, verify, idempotence.
-- **Collections/roles management** via Galaxy requirements.
-- **Make targets** (optional) for common tasks.
-- **GitHub Actions-ready** for running Molecule tests in CI.
+## What this role does
+
+- **Prerequisites validation**: Checks for Intel GPU presence and i915 module availability
+- **Driver configuration**: Configures i915 kernel module for optimal VAAPI support
+- **Early module loading**: Ensures i915 loads at boot for consistent /dev/dri availability
+- **GPU verification**: Confirms /dev/dri device creation and reports status
+
+## Current limitations
+
+- **Intel only**: Only supports Intel integrated GPUs (no NVIDIA/AMD support)
+- **Ubuntu/Debian only**: Tested on Ubuntu 24.04, may work on Debian derivatives
+- **Kernel dependent**: Requires kernel with i915 support (most modern kernels work)
+- **No PPA management**: Skips kernel updates to avoid PPA signing conflicts
+- **No firmware management**: Assumes required GPU firmware is already installed
+
+## Usage
+
+```yaml
+# Enable GPU driver setup
+gpu_driver_setup: true
+
+# Include in playbook before Docker apps
+- name: Setup GPU drivers
+  hosts: gpu_hosts
+  roles:
+    - wit.gpu
+```
+
+## Variables
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `gpu_driver_setup` | `false` | Enable GPU driver configuration |
 
 ## Requirements
+
+- Intel integrated GPU
+- Ubuntu/Debian system
+- Kernel with i915 module support
 - Ansible >= 2.15
-- Python >= 3.10
-- Molecule + Docker (for local tests)
 
-## Project structure
-- `roles/<your_role>/` — role code.
-- `roles/<your_role>/meta/main.yml` — Galaxy info.
-- `roles/<your_role>/molecule/default/` — Molecule scenario.
+## Expected outcome
 
-## Quickstart
-- Clone this repository using the template functionality and give it your name `your_role/`.
-- Declare dependencies in:
-  - `your_role/meta/main.yml` (role deps, if truly required)
-- Install deps:
-  ```bash
-  ansible-galaxy install -r requirements.yml
-  ```
-- Add some logic to `your_role/tasks/main.yml`.
-## Variables
-- Put shared defaults in `your_role/defaults/main.yml`.
-- Keep variables modular and prefixed, e.g. `your_role_*`.
+- `/dev/dri` device created with `card0` and `renderD128`
+- i915 module configured with `modeset=1 enable_guc=2`
+- Hardware acceleration ready for Jellyfin/other containers
+- No reboot required for current kernel setups
 
-## Testing (Molecule)
-- Scenario at `your_role/molecule/default/`.
-- Collections/roles resolved via Molecule `dependency` step.
-- Typical flow:
-  ```bash
-  molecule test
-  # or
-  molecule converge
-  molecule verify
-  ```
-## Linting
-- `ansible-lint` and `yamllint` can be invoked from the scenario’s `lint` section or manually:
-  ```bash
-  yamllint .
-  ansible-lint .
-  ```
+## Troubleshooting
 
-## CI
-- Run:
-  - `ansible-galaxy install -r requirements.yml`
-  - `molecule test` inside `your_role/`
+If `/dev/dri` doesn't appear:
+1. Check kernel logs: `dmesg | grep -i i915`
+2. Verify GPU detection: `lspci | grep -i intel`
+3. Check module: `lsmod | grep i915`
+4. May require kernel update or firmware installation
 
-## GitHub Actions
-- You can add a minimal workflow like:
-  ```yaml
-  name: Molecule
-  on:
-    push:
-    pull_request:
-  jobs:
-    test:
-      runs-on: ubuntu-latest
-      steps:
-        - uses: actions/checkout@v4
-        - uses: actions/setup-python@v5
-          with:
-            python-version: '3.x'
-        - name: Install dependencies
-          run: |
-            python -m pip install --upgrade pip
-            pip install ansible molecule-plugins[docker] docker ansible-lint yamllint
-            ansible-galaxy install -r roles/requirements.yml
-        - name: Run Molecule
-          working-directory: roles/your_role
-          run: |
-            molecule test
-  ```
+## Integration with Docker apps
 
-## Conventions
-- Keep tasks small and idempotent.
-- Use `include_role`/`import_tasks` for modularity.
-- Tag critical operations, support `--skip-tags`.
-- Avoid role hard-dependencies unless absolutely necessary; prefer documenting variables and expectations.
+This role prepares the host system for Docker containers that need GPU access. Use with `wit.docker_apps` role and enable `jellyfin_map_dri: true` for Jellyfin hardware transcoding.
+
+## Tested Hardware Systems
+- Beelink Mini PC, EQ12 Intel 12th Gen Alder Lake N100, Intel UHD graphics 24EUs on Ubuntu 24.04
 
 ## License
 MIT
